@@ -64,6 +64,12 @@ mod inner {
         Rpc { url: String, user: String, pass: String },
     }
 
+    /// What a spend pays: a fixed amount, or everything (fee deducted).
+    enum Spend {
+        Amount(u64),
+        All,
+    }
+
     pub struct BdkWallet {
         wallet: Mutex<PW>,
         db: Mutex<FileStore<ChangeSet>>,
@@ -304,6 +310,15 @@ mod inner {
         }
 
         pub fn send(&self, to: &str, amount_sat: u64, fee_rate: Option<f64>) -> NineSResult<String> {
+            self.spend(to, Spend::Amount(amount_sat), fee_rate).map(|(txid, _)| txid)
+        }
+
+        /// Send the whole balance to `to`, fee deducted. Returns (txid, fee_sat).
+        pub fn sweep(&self, to: &str, fee_rate: Option<f64>) -> NineSResult<(String, u64)> {
+            self.spend(to, Spend::All, fee_rate)
+        }
+
+        fn spend(&self, to: &str, spend: Spend, fee_rate: Option<f64>) -> NineSResult<(String, u64)> {
             use bdk_wallet::bitcoin::Amount;
 
             let address = Address::from_str(to)
@@ -311,20 +326,28 @@ mod inner {
                 .require_network(self.network)
                 .map_err(|e| NineSError::Other(format!("Network: {}", e)))?;
 
-            let tx = {
+            let (tx, fee_sat) = {
                 let mut wallet = self.wallet.lock().map_err(|_| NineSError::Other("lock".into()))?;
                 let mut builder = wallet.build_tx();
-                builder.add_recipient(address.script_pubkey(), Amount::from_sat(amount_sat));
+                match spend {
+                    Spend::Amount(sat) => {
+                        builder.add_recipient(address.script_pubkey(), Amount::from_sat(sat));
+                    }
+                    Spend::All => {
+                        builder.drain_wallet().drain_to(address.script_pubkey());
+                    }
+                }
                 if let Some(rate) = fee_rate {
                     builder.fee_rate(bdk_wallet::bitcoin::FeeRate::from_sat_per_vb(rate as u64).unwrap());
                 }
 
                 let mut psbt = builder.finish().map_err(|e| NineSError::Other(format!("Build: {}", e)))?;
+                let fee_sat = psbt.fee().map(|f| f.to_sat()).unwrap_or(0);
                 #[allow(deprecated)]
                 wallet.sign(&mut psbt, bdk_wallet::SignOptions::default())
                     .map_err(|e| NineSError::Other(format!("Sign: {}", e)))?;
 
-                psbt.extract_tx().map_err(|e| NineSError::Other(format!("Extract: {}", e)))?
+                (psbt.extract_tx().map_err(|e| NineSError::Other(format!("Extract: {}", e)))?, fee_sat)
             };
 
             let txid = tx.compute_txid();
@@ -347,7 +370,7 @@ mod inner {
             }
 
             self.persist()?;
-            Ok(txid.to_string())
+            Ok((txid.to_string(), fee_sat))
         }
 
         pub fn estimate_fee(&self, to: &str, amount_sat: u64, fee_rate: Option<f64>) -> NineSResult<u64> {
@@ -401,6 +424,7 @@ impl BdkWallet {
     pub fn sync_with(&self, _full: bool) -> NineSResult<()> { Err(NineSError::Other("No wallet".into())) }
     pub fn transactions(&self, _: usize) -> NineSResult<Vec<TransactionDetails>> { Ok(vec![]) }
     pub fn send(&self, _: &str, _: u64, _: Option<f64>) -> NineSResult<String> { Err(NineSError::Other("No wallet".into())) }
+    pub fn sweep(&self, _: &str, _: Option<f64>) -> NineSResult<(String, u64)> { Err(NineSError::Other("No wallet".into())) }
     pub fn estimate_fee(&self, _: &str, _: u64, _: Option<f64>) -> NineSResult<u64> { Err(NineSError::Other("No wallet".into())) }
     pub fn list_unspent(&self) -> NineSResult<Vec<UtxoDetails>> { Ok(vec![]) }
 }
