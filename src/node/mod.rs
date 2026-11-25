@@ -267,23 +267,24 @@ impl NodeInner {
         }
 
         #[cfg(feature = "wallet")]
-        let keychain = {
-            let kc = PersistentKeychain::new()?;
-            if !kc.has_seed()? { kc.import_seed(mnemonic)?; }
-            kc
+        let has_seed = if let Some(seed) = self.config.identity_seed {
+            // The caller owns custody: derive in memory, write nothing to disk.
+            self.identity = Some(Identity::from_seed(&seed)?);
+            true
+        } else {
+            let keychain = PersistentKeychain::new()?;
+            if !keychain.has_seed()? { keychain.import_seed(mnemonic)?; }
+            let has_seed = keychain.has_seed()?;
+            if has_seed {
+                self.identity = Some(Identity::from_seed(&keychain.derive_protocol_seed(Protocol::Nostr)?)?);
+            }
+            has_seed
         };
-
-        #[cfg(feature = "wallet")]
-        let has_seed = keychain.has_seed()?;
         #[cfg(not(feature = "wallet"))]
-        let has_seed = true;
-
-        if has_seed {
-            #[cfg(feature = "wallet")]
-            { self.identity = Some(Identity::from_seed(&keychain.derive_protocol_seed(Protocol::Nostr)?)?) }
-            #[cfg(not(feature = "wallet"))]
-            { self.identity = Some(Identity::from_mnemonic(mnemonic)?); }
-        }
+        let has_seed = {
+            self.identity = Some(Identity::from_mnemonic(mnemonic)?);
+            true
+        };
 
         #[cfg(feature = "wallet")]
         if let Some(ref wallet_cfg) = self.config.wallet {

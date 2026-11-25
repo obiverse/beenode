@@ -37,6 +37,10 @@ pub struct NodeConfig {
     pub app: String,
     pub master_key: Vec<u8>,
     pub mnemonic: Option<String>,
+    /// 64-byte identity seed (Nostr key = first 32 bytes). When set, the node
+    /// derives its identity in memory and writes no file keychain; the caller
+    /// owns custody of the seed.
+    pub identity_seed: Option<[u8; 64]>,
     pub auth_mode: AuthMode,
     #[cfg(feature = "wallet")]
     pub wallet: Option<WalletConfig>,
@@ -52,6 +56,7 @@ impl NodeConfig {
     }
     pub fn with_master_key(mut self, key: Vec<u8>) -> Self { self.master_key = key; self }
     pub fn with_mnemonic(mut self, m: impl Into<String>) -> Self { self.mnemonic = Some(m.into()); self }
+    pub fn with_identity_seed(mut self, s: [u8; 64]) -> Self { self.identity_seed = Some(s); self }
     pub fn with_auth_mode(mut self, mode: AuthMode) -> Self { self.auth_mode = mode; self }
     #[cfg(feature = "wallet")]
     pub fn with_wallet(mut self, c: WalletConfig) -> Self { self.wallet = Some(c); self }
