@@ -38,6 +38,8 @@ struct NodeInner {
     auth_mode: AuthMode,
     #[cfg(feature = "wallet")]
     wallet_mounted: bool,
+    #[cfg(feature = "wallet")]
+    wallet: Option<Arc<crate::wallet::BdkWallet>>,
 }
 
 impl Node {
@@ -64,6 +66,8 @@ impl Node {
             auth_mode,
             #[cfg(feature = "wallet")]
             wallet_mounted: false,
+            #[cfg(feature = "wallet")]
+            wallet: None,
         }));
 
         let controller = Self::auth_controller(inner.clone());
@@ -134,6 +138,15 @@ impl Node {
         let guard = self.inner.lock().ok()?;
         if guard.locked { return None; }
         guard.identity.as_ref().map(|i| i.pubkey_hex.clone())
+    }
+
+    /// The wallet, for work that must not hold the node lock (network sync).
+    /// `None` while locked or before the wallet is mounted.
+    #[cfg(feature = "wallet")]
+    pub fn wallet(&self) -> Option<Arc<crate::wallet::BdkWallet>> {
+        let guard = self.inner.lock().ok()?;
+        if guard.locked { return None; }
+        guard.wallet.clone()
     }
 
     pub fn is_locked(&self) -> bool {
@@ -297,6 +310,7 @@ impl NodeInner {
                 };
                 #[cfg(not(feature = "bitcoind-rpc"))]
                 let wallet_ns = WalletNamespace::open(&seed, store, wallet_cfg.network, &db_path, wallet_cfg.electrum_url.as_deref())?;
+                self.wallet = Some(wallet_ns.handle());
                 self.shell.mount("/wallet", Box::new(wallet_ns))?;
                 self.wallet_mounted = true;
             }

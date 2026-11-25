@@ -36,7 +36,7 @@ pub struct UtxoDetails {
 #[cfg(feature = "wallet")]
 mod inner {
     use super::*;
-    use bdk_electrum::{electrum_client::Client, BdkElectrumClient};
+    use bdk_electrum::{electrum_client::{Client, ConfigBuilder}, BdkElectrumClient};
     use bdk_wallet::{
         bitcoin::{bip32::Xpriv, Address, Network},
         file_store::Store as FileStore,
@@ -45,7 +45,11 @@ mod inner {
     };
     use std::path::Path;
     use std::str::FromStr;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
+
+    /// Electrum socket timeout. Without one, an unreachable server blocked
+    /// for the OS TCP timeout (measured: 75 s).
+    const ELECTRUM_TIMEOUT_SECS: u8 = 10;
 
     const MAGIC: &[u8] = b"beenode0";
 
@@ -53,7 +57,9 @@ mod inner {
 
     /// Sync backend for blockchain data
     enum SyncBackend {
-        Electrum(BdkElectrumClient<Client>),
+        /// Connected on first network use, not on open: opening the wallet
+        /// (unlock) must work offline. A failed connect is not cached.
+        Electrum { url: String, client: Mutex<Option<Arc<BdkElectrumClient<Client>>>> },
         #[cfg(feature = "bitcoind-rpc")]
         Rpc { url: String, user: String, pass: String },
     }
@@ -70,14 +76,12 @@ mod inner {
         pub fn open(seed: &[u8; 64], network: Network, db_path: &Path, electrum_url: Option<&str>) -> NineSResult<Self> {
             let (wallet, db) = Self::create_wallet(seed, network, db_path)?;
 
-            let url = electrum_url.unwrap_or(Self::default_url(network));
-            let electrum = Client::new(url)
-                .map_err(|e| NineSError::Other(format!("Electrum: {}", e)))?;
+            let url = electrum_url.unwrap_or(Self::default_url(network)).to_string();
 
             Ok(Self {
                 wallet: Mutex::new(wallet),
                 db: Mutex::new(db),
-                backend: SyncBackend::Electrum(BdkElectrumClient::new(electrum)),
+                backend: SyncBackend::Electrum { url, client: Mutex::new(None) },
                 network,
             })
         }
@@ -182,21 +186,58 @@ mod inner {
             Ok(addr)
         }
 
+        /// Sync with the backend: a full scan the first time, then incremental.
         pub fn sync(&self) -> NineSResult<()> {
+            self.sync_with(false)
+        }
+
+        /// Sync; `full` forces a gap-limit scan that discovers addresses this
+        /// device never revealed (e.g. the same seed used on another device).
+        pub fn sync_with(&self, full: bool) -> NineSResult<()> {
             match &self.backend {
-                SyncBackend::Electrum(client) => self.sync_electrum(client),
+                SyncBackend::Electrum { .. } => {
+                    let client = self.electrum()?;
+                    self.sync_electrum(&client, full)
+                }
                 #[cfg(feature = "bitcoind-rpc")]
                 SyncBackend::Rpc { url, user, pass } => self.sync_rpc(url, user, pass),
             }
         }
 
-        fn sync_electrum(&self, client: &BdkElectrumClient<Client>) -> NineSResult<()> {
-            {
-                let mut wallet = self.wallet.lock().map_err(|_| NineSError::Other("lock".into()))?;
-                let request = wallet.start_full_scan();
+        fn electrum(&self) -> NineSResult<Arc<BdkElectrumClient<Client>>> {
+            #[allow(irrefutable_let_patterns)] // refutable with `bitcoind-rpc`
+            let SyncBackend::Electrum { url, client } = &self.backend else {
+                return Err(NineSError::Other("not an Electrum wallet".into()));
+            };
+            let mut cached = client.lock().map_err(|_| NineSError::Other("lock".into()))?;
+            if let Some(c) = cached.as_ref() {
+                return Ok(c.clone());
+            }
+            let config = ConfigBuilder::new().timeout(Some(ELECTRUM_TIMEOUT_SECS)).build();
+            let c = Arc::new(BdkElectrumClient::new(
+                Client::from_config(url, config).map_err(|e| NineSError::Other(format!("Electrum: {}", e)))?,
+            ));
+            *cached = Some(c.clone());
+            Ok(c)
+        }
+
+        /// The wallet lock is held only to build the request and to apply the
+        /// result, never across the network round trips. Holding it there
+        /// made every balance read wait for the whole scan (measured: 140 s),
+        /// which froze the UI when the read came from the UI thread.
+        fn sync_electrum(&self, client: &BdkElectrumClient<Client>, full: bool) -> NineSResult<()> {
+            let lock = || self.wallet.lock().map_err(|_| NineSError::Other("lock".into()));
+            let scanned = lock()?.latest_checkpoint().height() > 0;
+            if full || !scanned {
+                let request = lock()?.start_full_scan();
                 let update = client.full_scan(request, 10, 10, false)
                     .map_err(|e| NineSError::Other(format!("Sync: {}", e)))?;
-                wallet.apply_update(update).map_err(|e| NineSError::Other(format!("Apply: {}", e)))?;
+                lock()?.apply_update(update).map_err(|e| NineSError::Other(format!("Apply: {}", e)))?;
+            } else {
+                let request = lock()?.start_sync_with_revealed_spks();
+                let update = client.sync(request, 10, false)
+                    .map_err(|e| NineSError::Other(format!("Sync: {}", e)))?;
+                lock()?.apply_update(update).map_err(|e| NineSError::Other(format!("Apply: {}", e)))?;
             }
             self.persist()?;
             Ok(())
@@ -290,9 +331,9 @@ mod inner {
 
             // Broadcast based on backend
             match &self.backend {
-                SyncBackend::Electrum(client) => {
+                SyncBackend::Electrum { .. } => {
                     use bdk_electrum::electrum_client::ElectrumApi;
-                    client.inner.transaction_broadcast(&tx)
+                    self.electrum()?.inner.transaction_broadcast(&tx)
                         .map_err(|e| NineSError::Other(format!("Broadcast: {}", e)))?;
                 }
                 #[cfg(feature = "bitcoind-rpc")]
@@ -357,6 +398,7 @@ impl BdkWallet {
     pub fn receive_address(&self) -> NineSResult<String> { Err(NineSError::Other("No wallet".into())) }
     pub fn new_address(&self) -> NineSResult<String> { Err(NineSError::Other("No wallet".into())) }
     pub fn sync(&self) -> NineSResult<()> { Err(NineSError::Other("No wallet".into())) }
+    pub fn sync_with(&self, _full: bool) -> NineSResult<()> { Err(NineSError::Other("No wallet".into())) }
     pub fn transactions(&self, _: usize) -> NineSResult<Vec<TransactionDetails>> { Ok(vec![]) }
     pub fn send(&self, _: &str, _: u64, _: Option<f64>) -> NineSResult<String> { Err(NineSError::Other("No wallet".into())) }
     pub fn estimate_fee(&self, _: &str, _: u64, _: Option<f64>) -> NineSResult<u64> { Err(NineSError::Other("No wallet".into())) }

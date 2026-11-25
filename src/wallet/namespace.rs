@@ -28,6 +28,12 @@ pub struct WalletNamespace { wallet: Arc<BdkWallet>, store: Arc<Store>, network:
 
 #[cfg(feature = "wallet")]
 impl WalletNamespace {
+    /// Shared handle to the wallet, so callers can run slow work (sync)
+    /// without holding the node lock that guards the whole shell.
+    pub fn handle(&self) -> Arc<BdkWallet> {
+        self.wallet.clone()
+    }
+
     pub fn open(seed: &[u8; 64], store: Arc<Store>, network: Network, db_path: &std::path::Path, electrum_url: Option<&str>) -> NineSResult<Self> {
         Ok(Self { wallet: Arc::new(BdkWallet::open(seed, network.to_bdk(), db_path, electrum_url)?), store, network })
     }
@@ -150,7 +156,7 @@ impl Namespace for WalletNamespace {
             paths::SYNC => {
                 // Sync now if requested, else queue to effects
                 if data.get("now").and_then(|v| v.as_bool()).unwrap_or(true) {
-                    self.wallet.sync()?;
+                    self.wallet.sync_with(data.get("full").and_then(|v| v.as_bool()).unwrap_or(false))?;
                     let b = self.wallet.balance()?;
                     Ok(Scroll::new("/wallet/sync", json!({"status": "synced", "confirmed": b.confirmed, "pending": b.trusted_pending + b.untrusted_pending})))
                 } else {

@@ -219,7 +219,7 @@ fn fee_estimate_fails_without_utxos() {
     let addr = wallet.receive_address().expect("addr");
 
     // Try to estimate fee for a send - should fail because no UTXOs
-    let result = wallet.estimate_fee(&addr, 10000);
+    let result = wallet.estimate_fee(&addr, 10000, None);
     assert!(result.is_err(), "Fee estimation should fail without UTXOs");
 
     // Just check it fails - error message format varies by BDK version
