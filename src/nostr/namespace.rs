@@ -349,6 +349,15 @@ impl NostrNamespace {
         })))
     }
 
+    /// Replace the connection list with one the caller kept (beenode holds
+    /// connections in memory only; the caller persists and restores them).
+    fn write_connections_restore(&self, data: Value) -> NineSResult<Scroll> {
+        let list: Vec<Nip46Connection> = serde_json::from_value(data["connections"].clone())
+            .map_err(|e| NineSError::Other(format!("connections: {}", e)))?;
+        *self.nip46_connections.write().unwrap() = list;
+        Ok(self.read_connections())
+    }
+
     fn write_connections_clear(&self) -> NineSResult<Scroll> {
         let count = self.clear_connections();
         Ok(scroll("/nostr/connections/clear", "nostr/connections@v1", json!({
@@ -379,6 +388,7 @@ impl Namespace for NostrNamespace {
             "/nip46/respond" => self.write_nip46_respond(data),
             "/nip46/disconnect" => self.write_nip46_disconnect(data),
             "/connections/clear" => self.write_connections_clear(),
+            "/connections/restore" => self.write_connections_restore(data),
             _ => {
                 // Handle /connections/{pubkey}/revoke pattern
                 if let Some(pubkey) = path.strip_prefix("/connections/")
