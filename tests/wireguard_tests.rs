@@ -729,6 +729,10 @@ mod node_tests {
             NodeConfig::new("test-wg1").with_mnemonic(TEST_MNEMONIC)
         ).expect("node1");
 
+        // Each node keeps its seed in the keychain under NINE_S_ROOT: the
+        // second needs its own root, or it reuses the first one's seed.
+        let dir2 = TempDir::new().expect("tempdir");
+        std::env::set_var("NINE_S_ROOT", dir2.path());
         let node2 = Node::from_config(
             NodeConfig::new("test-wg2").with_mnemonic(ALT_MNEMONIC)
         ).expect("node2");
