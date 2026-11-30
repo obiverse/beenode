@@ -249,3 +249,44 @@ impl RelayPool {
         *self.shutdown.write().await = true;
     }
 }
+
+#[cfg(test)]
+mod publish_accepted_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    /// A one-connection relay that answers EVENT with `verdict`
+    /// (`Some(true)` OK, `Some(false)` rejected, `None` silence).
+    async fn fake_relay(verdict: Option<bool>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                if let (Some(ok), "EVENT") = (verdict, v[0].as_str().unwrap_or("")) {
+                    let reply = json!(["OK", v[1]["id"], ok, ""]).to_string();
+                    ws.send(Message::Text(reply)).await.unwrap();
+                }
+            }
+        });
+        url
+    }
+
+    async fn publish_to(verdict: Option<bool>) -> bool {
+        let keys = nostr::Keys::generate();
+        let event = nostr::EventBuilder::text_note("hi", []).sign_with_keys(&keys).unwrap();
+        let mut client = RelayClient::new(fake_relay(verdict).await);
+        let mut rx = client.connect().await.unwrap();
+        client.publish_accepted(&mut rx, &event, Duration::from_millis(500)).await
+    }
+
+    #[tokio::test]
+    async fn published_only_when_the_relay_says_ok() {
+        assert!(publish_to(Some(true)).await);
+        assert!(!publish_to(Some(false)).await);
+        assert!(!publish_to(None).await);
+    }
+}
