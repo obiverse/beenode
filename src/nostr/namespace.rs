@@ -260,10 +260,6 @@ impl NostrNamespace {
             nostr::nips::nip44::Version::V2,
         ).map_err(|e| NineSError::Other(format!("NIP-44 encryption failed: {}", e)))?;
 
-        if !self.connected.load(Ordering::Relaxed) {
-            let _ = self.write_connect();
-        }
-
         let publish_data = json!({
             "kind": 24133,
             "content": encrypted,
@@ -320,11 +316,6 @@ impl NostrNamespace {
             &payload_json,
             nostr::nips::nip44::Version::V2,
         ).map_err(|e| NineSError::Other(format!("NIP-44 encryption failed: {}", e)))?;
-
-        // Ensure connected to relay
-        if !self.connected.load(Ordering::Relaxed) {
-            let _ = self.write_connect();
-        }
 
         // Publish disconnect event
         let publish_data = json!({

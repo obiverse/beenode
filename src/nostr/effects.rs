@@ -67,15 +67,15 @@ impl NostrEffectHandler {
             tracing::info!("[NIP46] Connecting to relay: {}", relay_url);
             let mut client = RelayClient::new(relay_url.to_string());
             match client.connect().await {
-                Ok(_) => {
-                    tracing::info!("[NIP46] Connected to relay, publishing event");
-                    let result = client.publish(&event).await;
-                    tracing::info!("[NIP46] Publish result: {:?}", result.is_ok());
-                    // Client will be dropped after this scope (temporary connection)
+                Ok(mut rx) => {
+                    let accepted = client
+                        .publish_accepted(&mut rx, &event, std::time::Duration::from_secs(5))
+                        .await;
+                    tracing::info!("[NIP46] Relay accepted: {}", accepted);
                     return Ok(json!({
-                        "status": if result.is_ok() { "published" } else { "failed" },
+                        "status": if accepted { "published" } else { "failed" },
                         "event_id": event.id.to_string(),
-                        "relays_count": if result.is_ok() { 1 } else { 0 },
+                        "relays_count": if accepted { 1 } else { 0 },
                         "relay": relay_url,
                         "kind": kind
                     }));

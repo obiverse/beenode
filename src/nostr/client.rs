@@ -117,6 +117,32 @@ impl RelayClient {
         self.send(&msg).await
     }
 
+    /// Publish and wait up to `wait` for the relay's verdict (NIP-01 `OK`).
+    /// True only when the relay accepted the event; sent bytes are not enough.
+    pub async fn publish_accepted(
+        &self,
+        rx: &mut mpsc::Receiver<String>,
+        event: &nostr::Event,
+        wait: std::time::Duration,
+    ) -> bool {
+        if self.publish(event).await.is_err() {
+            return false;
+        }
+        let id = event.id.to_hex();
+        tokio::time::timeout(wait, async {
+            while let Some(msg) = rx.recv().await {
+                if let Some(RelayMessage::Ok { event_id, accepted, .. }) = parse_relay_message(&msg) {
+                    if event_id == id {
+                        return accepted;
+                    }
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// Subscribe (NIP-01)
     pub async fn subscribe(&self, id: &str, filters: Vec<Value>) -> anyhow::Result<()> {
         let mut msg = vec![json!("REQ"), json!(id)];
