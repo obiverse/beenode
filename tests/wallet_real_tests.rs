@@ -77,8 +77,10 @@ fn address_derivation_deterministic() {
         "First signet address changed - derivation drift detected"
     );
 
-    // Get second address - should be different
-    let addr1 = wallet.receive_address().expect("addr");
+    // An unused address is handed out again until it is used...
+    assert_eq!(wallet.receive_address().expect("addr"), addr0);
+    // ...and a new one is revealed only on request.
+    let addr1 = wallet.new_address().expect("addr");
     assert_ne!(
         addr1, addr0,
         "Second address should be different from first"
@@ -132,8 +134,8 @@ fn address_index_persists() {
         ).expect("wallet");
 
         addr0 = wallet.receive_address().expect("addr0"); // index 0
-        addr1 = wallet.receive_address().expect("addr1"); // index 1
-        addr2 = wallet.receive_address().expect("addr2"); // index 2
+        addr1 = wallet.new_address().expect("addr1"); // index 1
+        addr2 = wallet.new_address().expect("addr2"); // index 2
 
         // Verify we got three different addresses
         assert_ne!(addr0, addr1);
@@ -150,7 +152,7 @@ fn address_index_persists() {
             None,
         ).expect("wallet");
 
-        let addr3 = wallet.receive_address().expect("addr3");
+        let addr3 = wallet.new_address().expect("addr3");
 
         // This should NOT be address 0, 1, or 2 - proves index was persisted
         assert_ne!(addr3, addr0, "Address index not persisted - got addr 0 again");
